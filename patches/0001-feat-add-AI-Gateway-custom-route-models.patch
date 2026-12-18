@@ -1,0 +1,1334 @@
+From 2ec86240829fcdf7aeb3cca86c0897f987cd9720 Mon Sep 17 00:00:00 2001
+From: Overlay Maintainer <overlay@local>
+Date: Fri, 18 Dec 2026 03:23:11 +0000
+Subject: [PATCH] feat: add AI Gateway custom route models
+
+Extends upstream's admin Models tab with an "ai-gateway-custom" provider.
+Each model added under it carries its own AI Gateway route and endpoint
+path, so a deployment can offer models from any number of the gateway's
+custom providers (custom-{slug}) and native routes the Workshop has no
+adapter for, with provider credentials kept in the gateway.
+
+- Shared: AiModelProvider "ai-gateway-custom", GatewayRoute,
+  gatewayRouteApi(); GatewayModel and AiModelConfig carry gatewayRoute.
+- Backend: sanitizeGatewayRoute(); gateway route descriptors in
+  gatewayNativeModel(); such models always use the deployment gateway;
+  users cannot add them.
+- Classic admin UI: route and endpoint path fields; experimental UI gets
+  type entries only.
+- Tests, docs/public-server.md, DOWNSTREAM.md, design note.
+
+Upstream extension boundary: AiModelProvider is a closed union and
+GatewayModels routes by provider, so no configuration, Gatekeeper or
+Blueprint can add a gateway route.
+---
+ .gitignore                                    |   1 +
+ DOWNSTREAM.md                                 |  50 +++++
+ docs/gadgets-implementation-review.md         | 208 ++++++++++++++++++
+ docs/public-server.md                         |  12 +
+ .../ai-gateway-custom-routes.test.ts          | 201 +++++++++++++++++
+ packages/workshop-backend/src/admin-config.ts |  38 +++-
+ .../workshop-backend/src/admin-settings.ts    |  11 +-
+ packages/workshop-backend/src/ai-gateway.ts   |   3 +-
+ packages/workshop-backend/src/ai-models.ts    |  60 ++++-
+ packages/workshop-backend/src/server.ts       |   3 +-
+ packages/workshop-backend/src/user.ts         |   3 +
+ .../src/settings/ModelDialog.tsx              |   1 +
+ .../src/settings/admin/models/modelForm.ts    |   1 +
+ .../src/settings/admin/models/modelsDev.ts    |   2 +
+ .../src/settings/modelForm.ts                 |   4 +-
+ .../workshop-frontend/src/AddModelModal.tsx   |   4 +
+ .../ai-models/AddGatewayModelForm.tsx         |  81 ++++++-
+ .../ai-models/AdminModelsPanel.test.tsx       |  42 ++++
+ .../features/ai-models/AdminModelsPanel.tsx   |   2 +
+ .../features/ai-models/GatewayModelRow.tsx    |   5 +
+ .../src/features/ai-models/modelForm.ts       |   1 +
+ .../src/features/ai-models/modelsDev.ts       |   2 +
+ packages/workshop-shared/src/api.ts           |  54 ++++-
+ plans/ai-gateway-custom-routes.md             |  44 ++++
+ 24 files changed, 813 insertions(+), 20 deletions(-)
+ create mode 100644 DOWNSTREAM.md
+ create mode 100644 docs/gadgets-implementation-review.md
+ create mode 100644 packages/workshop-backend/__tests__/ai-gateway-custom-routes.test.ts
+ create mode 100644 plans/ai-gateway-custom-routes.md
+
+diff --git a/.gitignore b/.gitignore
+index cdbba9e7f..033ec0850 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -34,6 +34,7 @@ packages/workshop-backend/src/generated/admin-binding.txt
+ 
+ # Local dev secrets (loaded by run-dev-server.ts)
+ .dev.vars*
++.env.*
+ 
+ # Site-specific deployment configs.
+ wrangler.prod.jsonc
+diff --git a/DOWNSTREAM.md b/DOWNSTREAM.md
+new file mode 100644
+index 000000000..8f920a0dd
+--- /dev/null
++++ b/DOWNSTREAM.md
+@@ -0,0 +1,50 @@
++# Maintaining Cloudflare OS overlay changes
++
++This tree incorporates downstream extensions for Cloudflare OS maintained through the [cloudflare-os-overlay](https://github.com/dscott98/cloudflare-os-overlay) repository.
++
++## Overlay architecture
++
++Rather than maintaining a diverging, long-lived Git fork of Cloudflare OS, downstream customizations are maintained as an ordered, checksum-verified patch series (`patches/*.patch`) pinned to an immutable upstream commit SHA (`UPSTREAM.json`).
++
++## Maintenance workflow
++
++The overlay repository (`cloudflare-os-overlay`) provides an automated workflow to verify, update, and release downstream patches:
++
++### 1. Upstream pin
++`UPSTREAM.json` records the exact pinned commit of `https://github.com/cloudflare/cloudflare-os.git`.
++
++### 2. Patch series
++
++The `patches/` directory contains the ordered `git format-patch` files. The overlay currently ships one patch:
++- `0001-feat-add-AI-Gateway-custom-route-models.patch`
++
++It extends upstream's admin **Models** tab with an `ai-gateway-custom` provider whose models each carry their own AI Gateway route and endpoint path (see `plans/ai-gateway-custom-routes.md`). Upstream owns the gateway model catalog: extend `GatewayModels`, do not add a parallel catalog. Future changes should either extend this patch or add new numbered patches after it.
++
++Integrity is guaranteed by `PATCHES.sha256`.
++
++### 3. Verification
++In the overlay repository, run:
++```bash
++git submodule update --init --recursive
++./scripts/verify-release.sh
++```
++This script creates a clean detached worktree at the pinned upstream commit, verifies patch SHA-256 checksums, applies the patch series, and executes the full workspace type checks, linter, and test suite.
++
++### 4. Applying patches to a target checkout
++To apply the overlay to an external clean clone of Cloudflare OS:
++```bash
++./scripts/apply-patches.sh /path/to/clean/cloudflare-os
++```
++
++### 5. Updating to a newer upstream commit
++When updating the upstream pin:
++1. Fetch latest changes from `https://github.com/cloudflare/cloudflare-os.git`.
++2. Check out the proposed upstream SHA in a clean worktree.
++3. Apply `patches/*.patch` using `git am --3way`.
++4. If conflicts occur, resolve them and regenerate the updated patch series:
++   ```bash
++   git format-patch <upstream-sha> --output-directory /path/to/cloudflare-os-overlay/patches
++   ```
++5. Run workspace linting, type checks, and tests.
++6. Update `UPSTREAM.json`, `RELEASES.md`, the submodule pointer, and `PATCHES.sha256`.
++7. Re-run `./scripts/verify-release.sh` to confirm full release candidate verification.
+diff --git a/docs/gadgets-implementation-review.md b/docs/gadgets-implementation-review.md
+new file mode 100644
+index 000000000..7910c7841
+--- /dev/null
++++ b/docs/gadgets-implementation-review.md
+@@ -0,0 +1,208 @@
++# Gadgets implementation review
++
++## What a Gadget is
++
++A **Gadget** is a private, full-stack personal app—not a public SaaS endpoint.
++
++It has:
++
++- `server.js`: a Cloudflare Durable Object class exported as `Gadget`
++- `client.js`: browser UI JavaScript, rendered in a sandboxed iframe
++- optional supporting `.js` modules and `README.md`
++- private Durable Object storage
++- explicitly granted external-resource bindings
++
++Important terminology: `openGadget()` and `GadgetMetadata` are historical names for a **workspace**. A workspace now contains zero or more Gadget workpieces, plus chats, Gatekeeper connections, sharing, and code history.
++
++## Runtime architecture
++
++```text
++Browser Workshop UI
++  └─ persistent Cap’n Web WebSocket RPC
++       └─ Workshop backend
++            └─ one Overseer Durable Object per workspace
++                 ├─ Yjs source-code history, chats, sharing, bindings
++                 ├─ gadget registry
++                 ├─ Gatekeeper facets / approval queue
++                 └─ one Dynamic Worker Durable Object facet per Gadget
++                      ├─ server.js
++                      ├─ private DO storage
++                      └─ explicitly injected bindings only
++
++Sandboxed iframe
++  └─ client.js ↔ MessagePort Cap’n Web RPC ↔ Gadget server facet
++```
++
++Core implementation locations:
++
++- Shared RPC contract: `packages/workshop-shared/src/api.ts`
++- Workspace kernel and gadget runtime: `packages/workshop-backend/src/overseer.ts`
++- Agent tools and Gadget authoring instructions: `packages/workshop-backend/src/agent.ts`
++- Public/authenticated workspace creation: `packages/workshop-backend/src/server.ts`
++- Iframe sandbox and RPC handshake: `packages/workshop-frontend/src/GadgetUI.tsx`
++- Full editor and multi-Gadget picker: `packages/workshop-frontend/src/GadgetEditor.tsx`
++
++## How source and state work
++
++A Gadget’s **source code** is stored in the workspace’s Yjs document.
++
++- Each Gadget has its own named Yjs root containing files.
++- Code updates are versioned, replayable, collaboratively editable, and may be proposed in a chat before acceptance.
++- Each Gadget’s **runtime state** belongs in its Durable Object storage, not memory.
++- Each Gadget gets a Dynamic Worker facet named independently from other Gadgets, so changing/testing Gadget A restarts A—not Gadget B.
++
++A newly agent-created Gadget is initially **provisional** to that chat. Its code, creation, and new bindings become permanent only when the user accepts the chat’s proposed changes. Reverting removes it.
++
++## How to build one
++
++### Use the built-in agent
++
++A typical request is simply:
++
++> “Make me a project tracker.”
++
++The agent should:
++
++1. Check available Blueprints.
++2. Call `createGadget(title, bindingName, blueprintId?)`.
++3. Write `server.js` and `client.js`.
++4. Test it through the preview.
++5. Present proposed changes for acceptance.
++
++A minimal manually authored Gadget is:
++
++```js
++// server.js
++import { DurableObject } from "cloudflare:workers";
++
++export class Gadget extends DurableObject {
++  greet(name) {
++    return `Hello, ${name}!`;
++  }
++}
++```
++
++```js
++// client.js
++const text = await gadget.greet("World");
++document.body.append(text);
++```
++
++There is no `index.html`, no public `fetch()` handler, and no normal deployment step per Gadget.
++
++### Build manually in the editor
++
++Use the workspace’s **Code** tab to edit files. The frontend syncs Yjs updates to the Overseer; the runtime loader rebuilds the relevant Gadget facet when needed.
++
++For persistent state, use normal Durable Object storage APIs in `server.js`. For real-time collaboration, clients can pass Cap’n Web callbacks to server subscription methods.
++
++## How integrations work
++
++A Gadget starts with access to nothing.
++
++External services are represented by **Gatekeepers**, not raw API keys or unrestricted network access.
++
++```text
++User connects a resource
++  → Gatekeeper capability is created in the workspace
++  → agent may use it temporarily in chat env.NAME
++  → agent calls setGadgetBinding() only if Gadget code needs it persistently
++  → Gadget server sees it as this.env.NAME
++```
++
++This distinction matters:
++
++- The agent’s `executeCode` environment is **chat-scoped**.
++- A Gadget’s `this.env` is **Gadget-scoped**.
++- Giving the agent access to GitHub does not automatically give Gadget code GitHub access.
++
++Gatekeepers enforce narrow resource scope, OAuth/account handling, observation logging, and approval queues for side effects. Gadgets can call only capabilities explicitly bound into their environment.
++
++## Security model
++
++The implementation has strong, intentional boundaries:
++
++- Dynamic Gadget workers load with `globalOutbound: null`; Gadget code cannot use the public internet.
++- The browser UI is an iframe with a restrictive CSP and no network access.
++- Browser-to-server communication is capability RPC over a MessagePort.
++- Binding names are centrally validated against JavaScript reserved words and prototype-pollution names.
++- Shared “use” collaborators receive a restricted capability that can render/interact with the UI but cannot access source, chat, bindings, or management APIs.
++- A collaborator’s third-party accounts are not implicitly shared; added bindings use the adding collaborator’s account.
++- Sensitive observations can block sharing or require Gatekeeper observer verification.
++
++Relevant files:
++
++- Dynamic worker isolation: `packages/workshop-backend/src/overseer.ts`
++- Iframe CSP: `packages/workshop-frontend/src/GadgetUI.tsx`
++- Sharing model: `docs/sharing.md`
++- Observer/information-flow design: `docs/observers.md`
++
++## Blueprints and formats
++
++A **Blueprint** is a reusable Gadget source snapshot.
++
++It includes:
++
++- source files;
++- binding requirements and guidance;
++- metadata, author, version, and optional screenshot.
++
++It does **not** include:
++
++- runtime database/storage;
++- credentials or live Gatekeeper connections;
++- chat/edit history.
++
++Users can publish, share by link, export/import `.gadget` archives, or instantiate a Blueprint after configuring their own bindings.
++
++A **format** is an admin-curated Blueprint presented as “New Doc”, “New Slides”, etc. Bundled formats live in:
++
++```text
++packages/workshop-backend/format-blueprints/
++```
++
++To update one, build it in Workshop, export it, then import it:
++
++```bash
++pnpm import:format-blueprint ~/Downloads/MyExport.gadget format.document
++```
++
++For a fork, prefer `FORMAT_BLUEPRINTS_DIR` to maintain a separate format directory rather than modifying the upstream set. See:
++
++```text
++packages/workshop-backend/format-blueprints/README.md
++docs/blueprints.md
++```
++
++## Review findings
++
++### [P1] Core Gadget lifecycle lacks active end-to-end coverage
++
++There are no active backend tests exercising `createGadget`, Dynamic Worker loading, provisional Gadget acceptance/revert, or Blueprint-to-multi-Gadget instantiation. The existing RPC integration suite at `packages/workshop-backend/__integration__/open-gadget-rpc.test.ts` is currently `describe.skip(...)`.
++
++This is the most important gap because multi-Gadget state crosses Yjs, Durable Object storage, Dynamic Worker facets, RPC capabilities, and chat replay. Add integration coverage before making major changes in this area.
++
++### [P2] The kernel seam is very large
++
++The main implementation is concentrated in:
++
++```text
++packages/workshop-backend/src/overseer.ts  # ~9.5k lines
++packages/workshop-backend/src/agent.ts     # ~3.2k lines
++```
++
++The architecture is coherent, but these will be recurring upstream-rebase conflict zones. Keep custom Gadget behavior in narrow helpers/tests rather than editing loader, replay, or capability code casually.
++
++### [P2] Workspace sharing is not per-Gadget sharing
++
++A workspace may contain many Gadgets, but sharing remains workspace-wide. A collaborator granted access can access all non-pending Gadgets in that workspace according to their role. If users need to share only one app, create it in its own workspace or share a Blueprint instead.
++
++### [P2] Persistent callbacks have a multi-Gadget limitation
++
++`ctx.restore()` calls originating from agent `executeCode` currently restore against the default/first Gadget. Avoid designing multi-Gadget automation where persistent callbacks must belong to a specific non-default Gadget until that TODO is resolved.
++
++## Security sweep
++
++- No tracked `.env`, certificate, key, or database files found.
++- No permissive CORS or disabled TLS-verification patterns found.
++- Credential-like matches are primarily expected OAuth/configuration/provider code and documentation; this was a quick sweep, not a credential audit.
+diff --git a/docs/public-server.md b/docs/public-server.md
+index 3d5477ca3..a87e15bfc 100644
+--- a/docs/public-server.md
++++ b/docs/public-server.md
+@@ -82,6 +82,18 @@ ones among them; the pickers list them in that order, and the first enabled mode
+ for a new user or chat. A provider or model left out of an order, such as one a later release adds,
+ follows the ordered ones in catalog order, the added models last.
+ 
++**AI Gateway custom routes** (an overlay addition, see `DOWNSTREAM.md`) reach models the
++Workshop has no provider for: the gateway's custom providers, and native gateway routes such as
++`groq`. Turn the provider on, then add each model with its own **Gateway route** (the gateway's
++provider path segment, e.g. `custom-openrouter` for a custom provider whose slug is `openrouter`)
++and **Endpoint path**, whose ending picks the API: `v1/chat/completions` for OpenAI Chat
++Completions, `v1/responses` for the OpenAI Responses API, `v1/messages` for Anthropic Messages.
++Every model has its own route, so any number of custom providers can serve models side by side.
++The provider credentials stay in the gateway; the Workshop sends only its gateway authorization.
++These models always run through the deployment's gateway, even for a user who connected a
++Cloudflare account of their own, and only an admin can add them. As added models, they get a
++context window and may state image input and reasoning levels; they borrow no other model's flags.
++
+ A deployment can start with Models tab settings already in place: `ADMIN_CONFIG_SEED` is a JSON
+ object of the admin config's model fields (`modelModes`, `addedProviders`, `providerOrder`,
+ `addedModels`, `modelOrder`, `modelSettings`, `defaultReasoning`, `userModelsEnabled` and
+diff --git a/packages/workshop-backend/__tests__/ai-gateway-custom-routes.test.ts b/packages/workshop-backend/__tests__/ai-gateway-custom-routes.test.ts
+new file mode 100644
+index 000000000..119ed06fc
+--- /dev/null
++++ b/packages/workshop-backend/__tests__/ai-gateway-custom-routes.test.ts
+@@ -0,0 +1,201 @@
++import { beforeEach, describe, expect, it, vi } from "vitest";
++import {
++  gatewayRouteApi, type AiChatAuthorInfo, type AiModelConfig, type GatewayModel,
++} from "@gadgets/workshop-shared/api";
++import { sanitizeAddedModel, sanitizeGatewayRoute } from "../src/admin-config.js";
++import { DEFAULT_ADMIN_CONFIG, type AdminConfig } from "../src/storage-schema/admin-settings-storage.js";
++import { AiGatewayConfig, GatewayModels } from "../src/ai-gateway.js";
++import { gatewayReasoningLevels, getModel, type ModelHandle } from "../src/ai-models.js";
++
++// Models an admin adds under "ai-gateway-custom" each carry their own GatewayRoute, so any number
++// of the gateway's custom providers are served side by side.
++
++const INITIATOR: AiChatAuthorInfo = { type: "user", id: "user-123", name: "User" };
++
++function env(overrides: Partial<Cloudflare.Env> = {}): Cloudflare.Env {
++  return {
++    CF_AI_GATEWAY: "platform-gateway",
++    CF_AI_GATEWAY_ACCOUNT_ID: "gateway-account-id",
++    CF_AI_GATEWAY_API_TOKEN: "gateway-token",
++    CF_AI_GATEWAY_PROVIDERS: "anthropic,openai,ai-gateway-custom",
++    ...overrides,
++  } as Cloudflare.Env;
++}
++
++const HTTPS_ROOT = "https://gateway.ai.cloudflare.com/v1/gateway-account-id/platform-gateway";
++const BINDING_ROOT = "https://workers-binding.ai/ai-gateway/gateways/platform-gateway";
++
++function routed(model: string, route: string, endpointPath: string): AiModelConfig {
++  return {
++    provider: "ai-gateway-custom", model, apiToken: "", gatewayRoute: { route, endpointPath },
++  };
++}
++
++function added(id: string, route: string, endpointPath: string): GatewayModel {
++  return {
++    provider: "ai-gateway-custom", id, name: id, contextWindow: 128000,
++    gatewayRoute: { route, endpointPath },
++  };
++}
++
++const captured: { url: string; headers: Headers }[] = [];
++const fetchStub = (async (input: RequestInfo | URL, init?: RequestInit) => {
++  const request = new Request(input as RequestInfo, init);
++  captured.push({ url: request.url, headers: request.headers });
++  return Response.json({ error: { type: "bad_request", message: "stubbed" } }, { status: 400 });
++}) as typeof fetch;
++
++async function requestUrl(handle: ModelHandle): Promise<{ url: string; headers: Headers }> {
++  captured.length = 0;
++  const stream = await handle.stream(handle.model, {
++    messages: [{ role: "user", content: "hello", timestamp: 0 }],
++  }, { fetch: fetchStub, maxRetries: 0 });
++  await stream.result();
++  expect(captured.length).toBeGreaterThan(0);
++  const url = new URL(captured[0].url);
++  return { url: url.origin + url.pathname, headers: captured[0].headers };
++}
++
++describe("gatewayRouteApi", () => {
++  it("picks the API from the endpoint path's ending", () => {
++    expect(gatewayRouteApi("v1/chat/completions")?.api).toBe("openai-completions");
++    expect(gatewayRouteApi("chat/completions")?.api).toBe("openai-completions");
++    expect(gatewayRouteApi("v1/responses")?.api).toBe("openai-responses");
++    expect(gatewayRouteApi("api/v1/messages")?.api).toBe("anthropic-messages");
++    expect(gatewayRouteApi("messages")).toBeUndefined();
++    expect(gatewayRouteApi("v1/completions")).toBeUndefined();
++    expect(gatewayRouteApi("v1/embeddings")).toBeUndefined();
++  });
++});
++
++describe("sanitizeGatewayRoute and sanitizeAddedModel", () => {
++  it("accepts and trims a well-formed route", () => {
++    expect(sanitizeGatewayRoute({ route: " custom-openrouter ", endpointPath: " v1/chat/completions " }))
++        .toEqual({ route: "custom-openrouter", endpointPath: "v1/chat/completions" });
++  });
++
++  it.each([
++    { route: "Custom-OpenRouter", endpointPath: "v1/chat/completions" },
++    { route: "custom--x", endpointPath: "v1/chat/completions" },
++    { route: "custom/x", endpointPath: "v1/chat/completions" },
++    { route: "custom-x", endpointPath: "/v1/chat/completions" },
++    { route: "custom-x", endpointPath: "../v1/chat/completions" },
++    { route: "custom-x", endpointPath: "v1/%2e%2e/chat/completions" },
++    { route: "custom-x", endpointPath: "v1/chat/completions?x=1" },
++    { route: "custom-x", endpointPath: "v1/embeddings" },
++    { route: "custom-x" },
++  ])("refuses %o", value => {
++    expect(sanitizeGatewayRoute(value)).toBeUndefined();
++  });
++
++  it("requires a route for a custom model, forbids behavesLike on it, and drops one elsewhere", () => {
++    let model = added("openai/gpt-5.6-sol", "custom-openrouter", "v1/responses");
++    expect(sanitizeAddedModel(model)).toEqual(model);
++    expect(sanitizeAddedModel({ ...model, gatewayRoute: undefined })).toBeUndefined();
++    expect(sanitizeAddedModel({ ...model, behavesLike: "gpt-5" })).toBeUndefined();
++    expect(sanitizeAddedModel({ ...model, provider: "openai" })).not.toHaveProperty("gatewayRoute");
++  });
++});
++
++describe("getModel on gateway routes", () => {
++  beforeEach(() => {
++    captured.length = 0;
++  });
++
++  it.each([
++    ["v1/chat/completions", "openai-completions", "/v1", "/v1/chat/completions"],
++    ["chat/completions", "openai-completions", "", "/chat/completions"],
++    ["v1/responses", "openai-responses", "/v1", "/v1/responses"],
++    ["v1/messages", "anthropic-messages", "", "/v1/messages"],
++  ])("serves %s as %s over HTTPS", async (endpointPath, api, base, sent) => {
++    const handle = getModel(env(), routed("vendor/model-a", "custom-acme", endpointPath), INITIATOR);
++    expect(handle.model.api).toBe(api);
++    expect(handle.model.baseUrl).toBe(`${HTTPS_ROOT}/custom-acme${base}`);
++    const request = await requestUrl(handle);
++    expect(request.url).toBe(`${HTTPS_ROOT}/custom-acme${sent}`);
++    expect(request.headers.get("cf-aig-authorization")).toBe("Bearer gateway-token");
++    expect(request.headers.get("authorization")).toBeNull();
++    expect(request.headers.get("x-api-key")).toBeNull();
++  }, 15000);
++
++  it("rides the Workers AI binding when it is the transport", () => {
++    const binding = { fetch: vi.fn() } as unknown as Ai;
++    const handle = getModel(env({ WORKERS_AI: binding }),
++        routed("vendor/model-a", "custom-acme", "v1/chat/completions"), INITIATOR);
++    expect(handle.model.baseUrl).toBe(`${BINDING_ROOT}/custom-acme/v1`);
++  });
++
++  it("serves many custom providers at once, each on its own route", () => {
++    const urls = [
++      routed("openai/gpt-5.6-sol", "custom-openrouter", "v1/responses"),
++      routed("llama-4", "custom-internal", "v1/chat/completions"),
++      routed("claude-x", "custom-acme", "v1/messages"),
++      routed("mixtral", "groq", "openai/v1/chat/completions"),
++    ].map(config => getModel(env(), config, INITIATOR).model.baseUrl);
++    expect(urls).toEqual([
++      `${HTTPS_ROOT}/custom-openrouter/v1`,
++      `${HTTPS_ROOT}/custom-internal/v1`,
++      `${HTTPS_ROOT}/custom-acme`,
++      `${HTTPS_ROOT}/groq/openai/v1`,
++    ]);
++  });
++
++  it("never rides a connected user's gateway", () => {
++    const handle = getModel(env(), routed("m", "custom-acme", "v1/chat/completions"), INITIATOR,
++        { userGateway: { accountId: "user-account-id", apiKey: "user-token" } });
++    expect(handle.model.baseUrl).toBe(`${HTTPS_ROOT}/custom-acme/v1`);
++  });
++
++  it("refuses without a deployment gateway or without a route", () => {
++    expect(() => getModel({} as Cloudflare.Env, routed("m", "custom-acme", "v1/responses"),
++        INITIATOR)).toThrow("runs only through an AI Gateway");
++    expect(() => getModel(env(), { provider: "ai-gateway-custom", model: "m", apiToken: "" },
++        INITIATOR)).toThrow("has no valid AI Gateway route");
++  });
++
++  it("reasons by default on Responses and Messages and takes stated levels", () => {
++    expect(gatewayReasoningLevels("ai-gateway-custom", "m", undefined, undefined,
++        { route: "custom-acme", endpointPath: "v1/chat/completions" })).toEqual([]);
++    expect(gatewayReasoningLevels("ai-gateway-custom", "m", undefined, undefined,
++        { route: "custom-acme", endpointPath: "v1/responses" })).not.toEqual([]);
++    expect(gatewayReasoningLevels("ai-gateway-custom", "m", undefined,
++        { reasoningLevels: ["off", "low", "high"] },
++        { route: "custom-acme", endpointPath: "v1/chat/completions" }))
++        .toEqual(["off", "low", "high"]);
++  });
++});
++
++describe("GatewayModels with custom routes", () => {
++  function models(addedModels: GatewayModel[]): GatewayModels {
++    const config: AdminConfig = { ...DEFAULT_ADMIN_CONFIG, addedModels };
++    return new GatewayModels(new AiGatewayConfig(env()), config);
++  }
++
++  it("lists and resolves models on several routes, each with its own route", () => {
++    const table = models([
++      added("openai/gpt-5.6-sol", "custom-openrouter", "v1/responses"),
++      added("llama-4", "custom-internal", "v1/chat/completions"),
++      added("claude-x", "custom-acme", "v1/messages"),
++    ]);
++    expect(table.addableProviders).toContain("ai-gateway-custom");
++    expect(table.list("language").map(model => model.id)).toEqual(
++        expect.arrayContaining(["openai/gpt-5.6-sol", "llama-4", "claude-x"]));
++    expect(table.resolve("llama-4")?.config.gatewayRoute)
++        .toEqual({ route: "custom-internal", endpointPath: "v1/chat/completions" });
++    const urls = ["openai/gpt-5.6-sol", "llama-4", "claude-x"].map(id =>
++        getModel(env(), table.resolve(id)!.config, INITIATOR).model.baseUrl);
++    expect(urls).toEqual([
++      `${HTTPS_ROOT}/custom-openrouter/v1`,
++      `${HTTPS_ROOT}/custom-internal/v1`,
++      `${HTTPS_ROOT}/custom-acme`,
++    ]);
++  });
++
++  it("refuses a second model with an ID already added", () => {
++    const table = models([added("llama-4", "custom-internal", "v1/chat/completions")]);
++    expect(() => table.assertAddable(added("llama-4", "custom-other", "v1/chat/completions")))
++        .toThrow("already an added model");
++    expect(() => table.assertAddable(added("llama-5", "custom-other", "v1/chat/completions")))
++        .not.toThrow();
++  });
++});
+diff --git a/packages/workshop-backend/src/admin-config.ts b/packages/workshop-backend/src/admin-config.ts
+index c178f13d9..59e8b8a2f 100644
+--- a/packages/workshop-backend/src/admin-config.ts
++++ b/packages/workshop-backend/src/admin-config.ts
+@@ -10,7 +10,7 @@
+ // here — it stays env-var driven so it can't be changed by a compromised admin session. Everything
+ // here is enabled by default; the admin UI opts things *out*.
+ 
+-import { AdminSettingChange, AiModelProvider, AmbientGatekeeperMode, BlueprintBinding, BlueprintMetadata, BlueprintOutput, DEFAULT_BANNER_COLOR, GatewayModel, GatewayModelCapabilities, GatewayModelMode, GatewayModelSettings, ADMIN_CONNECTION_ID, MAX_ADMIN_AUDIT_RETENTION_DAYS, MAX_UPDATE_CHECK_INTERVAL_MINUTES, MAX_UPDATE_HOURS, OutputFormatOffer, REASONING_LEVELS, SUGGESTED_MODELS, isAdminWorkspaceAccess, isAmbientGatekeeperMode, isBannerColor, isGatewayModelMode, isOutputIcon, isReasoningLevel, MAX_FEEDBACK_REPORT_RETENTION_DAYS } from "@gadgets/workshop-shared/api";
++import { AdminSettingChange, AiModelProvider, AmbientGatekeeperMode, BlueprintBinding, BlueprintMetadata, BlueprintOutput, DEFAULT_BANNER_COLOR, GatewayModel, GatewayModelCapabilities, GatewayRoute, gatewayRouteApi, GatewayModelMode, GatewayModelSettings, ADMIN_CONNECTION_ID, MAX_ADMIN_AUDIT_RETENTION_DAYS, MAX_UPDATE_CHECK_INTERVAL_MINUTES, MAX_UPDATE_HOURS, OutputFormatOffer, REASONING_LEVELS, SUGGESTED_MODELS, isAdminWorkspaceAccess, isAmbientGatekeeperMode, isBannerColor, isGatewayModelMode, isOutputIcon, isReasoningLevel, MAX_FEEDBACK_REPORT_RETENTION_DAYS } from "@gadgets/workshop-shared/api";
+ import { SupportedResource, getResourceTypeId } from "@gadgets/workshop-shared/gatekeeper";
+ import { adminSettingChange } from "./admin-access.js";
+ import { canonicalJson } from "./canonical-json.js";
+@@ -231,7 +231,7 @@ const MAX_ADDED_MODEL_TEXT = 200;
+  */
+ export function sanitizeAddedModel(value: unknown): GatewayModel | undefined {
+   if (!value || typeof value !== "object") return undefined;
+-  let {provider, id, name, contextWindow, outputLimit, behavesLike, capabilities} =
++  let {provider, id, name, contextWindow, outputLimit, behavesLike, capabilities, gatewayRoute} =
+       value as Partial<GatewayModel>;
+   if (!isProvider(provider)) return undefined;
+   if (typeof id !== "string" || typeof name !== "string") return undefined;
+@@ -246,14 +246,48 @@ export function sanitizeAddedModel(value: unknown): GatewayModel | undefined {
+   behavesLike = typeof behavesLike === "string" ? behavesLike.trim() : "";
+   if (behavesLike.length > MAX_ADDED_MODEL_TEXT) return undefined;
+   capabilities = sanitizeCapabilities(capabilities);
++  // A model on a gateway route has one, and borrows no other model's flags: those are a
++  // provider's, and the route is none of the Workshop's providers. Other models have no route.
++  let route: GatewayRoute | undefined;
++  if (provider === "ai-gateway-custom") {
++    route = sanitizeGatewayRoute(gatewayRoute);
++    if (!route || behavesLike) return undefined;
++  }
+   return {
+     provider, id, name, contextWindow,
+     ...(outputLimit === undefined ? {} : {outputLimit}),
+     ...(behavesLike ? {behavesLike} : {}),
+     ...(capabilities ? {capabilities} : {}),
++    ...(route ? {gatewayRoute: route} : {}),
+   };
+ }
+ 
++const GATEWAY_ROUTE_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
++const GATEWAY_PATH_SEGMENT = /^[A-Za-z0-9._~-]+$/;
++const MAX_GATEWAY_ROUTE_TEXT = 256;
++
++/**
++ * A GatewayRoute if `value` is a well-formed one, trimmed, or undefined. The route is one
++ * lowercase path segment; the endpoint path is relative, made of plain segments (no "." or "..",
++ * no escapes, query or fragment), and ends in one the API table of gatewayRouteApi() knows.
++ */
++export function sanitizeGatewayRoute(value: unknown): GatewayRoute | undefined {
++  if (!value || typeof value !== "object") return undefined;
++  let {route, endpointPath} = value as Partial<GatewayRoute>;
++  if (typeof route !== "string" || typeof endpointPath !== "string") return undefined;
++  route = route.trim();
++  endpointPath = endpointPath.trim();
++  if (route.length > MAX_GATEWAY_ROUTE_TEXT || !GATEWAY_ROUTE_NAME.test(route)) return undefined;
++  if (endpointPath.length > MAX_GATEWAY_ROUTE_TEXT) return undefined;
++  let segments = endpointPath.split("/");
++  if (segments.some(segment =>
++      segment === "." || segment === ".." || !GATEWAY_PATH_SEGMENT.test(segment))) {
++    return undefined;
++  }
++  if (!gatewayRouteApi(endpointPath)) return undefined;
++  return {route, endpointPath};
++}
++
+ // The well-formed part of what an added model is stated to do, or undefined if none of it is:
+ // a malformed statement is one not made. Reasoning levels are kept once each, least to most.
+ function sanitizeCapabilities(value: unknown): GatewayModelCapabilities | undefined {
+diff --git a/packages/workshop-backend/src/admin-settings.ts b/packages/workshop-backend/src/admin-settings.ts
+index 71f7a2990..8cd4f01b7 100644
+--- a/packages/workshop-backend/src/admin-settings.ts
++++ b/packages/workshop-backend/src/admin-settings.ts
+@@ -1008,9 +1008,11 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
+           return {
+             ...model,
+             reasoningLevels: gatewayReasoningLevels(
+-                model.provider, model.id, model.behavesLike, model.capabilities),
++                model.provider, model.id, model.behavesLike, model.capabilities,
++                model.gatewayRoute),
+             builtInReasoning: gatewayBuiltInReasoning(
+-                model.provider, model.id, model.behavesLike, model.capabilities),
++                model.provider, model.id, model.behavesLike, model.capabilities,
++                model.gatewayRoute),
+             builtInCompactionInputBudget: budget.builtIn,
+             maxCompactionInputBudget: budget.max,
+             runtimeKnown: isRuntimeModel(model.provider, model.id),
+@@ -1242,6 +1244,9 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
+       : Promise<GatewayModelTest> {
+     let gateway = this.#requireGateway();
+     assertGatewayProvider(provider);
++    if (provider === "ai-gateway-custom") {
++      throw new Error("Each AI Gateway custom route model has its own route: test a model instead.");
++    }
+     let [model] = Object.keys(SUGGESTED_MODELS[provider]);
+     if (model === undefined) {
+       throw new Error(`Provider "${provider}" has no suggested model to test.`);
+@@ -1293,7 +1298,7 @@ export class AdminSettings extends DurableObject<Cloudflare.Env> {
+     let gateway = this.#requireGateway();
+     let added = addedModel(this.#addableModel(model, this.#config()));
+     let levels = gatewayReasoningLevels(
+-        added.provider, added.id, added.behavesLike, added.capabilities);
++        added.provider, added.id, added.behavesLike, added.capabilities, added.gatewayRoute);
+     return Promise.all([null, ...levels].map(async reasoning => ({
+       ...await this.#runTest(
+           gateway, gatewayRunConfig(added, reasoning), adminUserId, MODEL_TEST),
+diff --git a/packages/workshop-backend/src/ai-gateway.ts b/packages/workshop-backend/src/ai-gateway.ts
+index e4a258512..189a9b205 100644
+--- a/packages/workshop-backend/src/ai-gateway.ts
++++ b/packages/workshop-backend/src/ai-gateway.ts
+@@ -21,7 +21,7 @@ const QUICK_MODEL_ID = "@cf/google/gemma-4-26b-a4b-it";
+  * Ollama has none, so a model added under it could never run.
+  */
+ const GATEWAY_PROVIDERS: ReadonlySet<string> = new Set<AiModelProvider>([
+-  "anthropic", "openai", "google", "cloudflare", "cloudflare-auto-router",
++  "anthropic", "openai", "google", "cloudflare", "cloudflare-auto-router", "ai-gateway-custom",
+ ]);
+ 
+ /** The providers a model may be added under: the gateway's, less Auto Router's, which has one. */
+@@ -57,6 +57,7 @@ export function gatewayModelConfig(model: AdminModel): AiModelConfig {
+     // An added model's limits travel in the config, which token budgeting reads ahead of the
+     // catalog. A suggested model's are the catalog's own.
+     ...(model.added ? tokenLimits(model) : {}),
++    ...(model.gatewayRoute !== undefined ? { gatewayRoute: model.gatewayRoute } : {}),
+   };
+ }
+ 
+diff --git a/packages/workshop-backend/src/ai-models.ts b/packages/workshop-backend/src/ai-models.ts
+index 1ec70c805..db642fdf7 100644
+--- a/packages/workshop-backend/src/ai-models.ts
++++ b/packages/workshop-backend/src/ai-models.ts
+@@ -30,7 +30,8 @@ import { DecisionAnswer, DecisionModelBinding, DecisionRequest } from "./decisio
+ import DECISION_MODEL_BINDING_TYPES from "./decision-model-binding.txt";
+ import {
+   AiChatAuthorInfo, AiModelConfig, AiModelProvider, BuiltInReasoning, GatewayModelCapabilities,
+-  REASONING_LEVELS, ReasoningLevel, SUGGESTED_MODELS, WORKERS_AI_OUTPUT_LIMIT,
++  GatewayRoute,
++  REASONING_LEVELS, ReasoningLevel, gatewayRouteApi, SUGGESTED_MODELS, WORKERS_AI_OUTPUT_LIMIT,
+ } from "@gadgets/workshop-shared/api";
+ import { traceChat } from "./agent-tracing.js";
+ import {
+@@ -386,6 +387,8 @@ function gatewayNativeModel(config: AiModelConfig, gatewayUrl: string): Model<Ap
+         ...(config.reasoning !== undefined ? { thinkingLevelMap: catalog?.thinkingLevelMap } : {}),
+         compat: workersAiCompat(catalog),
+       };
++    case "ai-gateway-custom":
++      return gatewayRouteModel(config, gatewayUrl, catalog, window);
+     case "cloudflare-auto-router":
+       // Auto Router answers on the gateway's /compat route in Chat Completions format whichever
+       // model it picks, so the descriptor claims only what every candidate has: text and image
+@@ -406,16 +409,53 @@ function gatewayNativeModel(config: AiModelConfig, gatewayUrl: string): Model<Ap
+   }
+ }
+ 
++// The descriptor of a model the deployment's gateway serves on one of its own routes (see
++// GatewayRoute): a custom provider such as custom-openrouter, or a native route the Workshop has
++// no adapter for. The endpoint path's ending picks the API; what precedes the part that API's
++// client appends itself joins the base URL. Stated capabilities come first; otherwise the
++// Responses and Messages APIs are taken to reason and Chat Completions not to.
++function gatewayRouteModel(config: AiModelConfig, gatewayUrl: string,
++                           catalog: CatalogEntry | undefined,
++                           window: ReturnType<typeof modelTokenWindow>): Model<Api> {
++  let route = config.gatewayRoute;
++  let endpoint = route && gatewayRouteApi(route.endpointPath);
++  if (!route || !endpoint) {
++    throw new Error(`Model "${config.model}" has no valid AI Gateway route.`);
++  }
++  let { api } = endpoint;
++  let segments = route.endpointPath.split("/");
++  let prefix = segments.slice(0, segments.length - endpoint.appended);
++  let baseUrl = [gatewayUrl, route.route, ...prefix].map((part, i) =>
++      i === 0 ? part : encodeURIComponent(part)).join("/");
++  return {
++    id: config.model,
++    name: config.model,
++    api,
++    provider: "ai-gateway-custom",
++    baseUrl,
++    reasoning: catalog?.reasoning ?? api !== "openai-completions",
++    input: catalog?.input ?? ["text", "image"],
++    cost: ZERO_COST,
++    ...window,
++    thinkingLevelMap: catalog?.thinkingLevelMap,
++    // Chat Completions over a gateway route: pi assumes nothing behind an AI Gateway host takes
++    // a reasoning effort, which a stated reasoning model does.
++    ...(api === "openai-completions" && catalog?.reasoning
++        ? { compat: { supportsReasoningEffort: true } } : {}),
++  };
++}
++
+ /**
+  * The reasoning levels a gateway model can be sent, least to most: those of the descriptor that
+  * getModel() builds for it through AI Gateway. Empty when the model takes none.
+  */
+ export function gatewayReasoningLevels(
+     provider: AiModelProvider, modelId: string, behavesLike?: string,
+-    capabilities?: GatewayModelCapabilities): ReasoningLevel[] {
++    capabilities?: GatewayModelCapabilities, gatewayRoute?: GatewayRoute): ReasoningLevel[] {
+   // Built as for a model with a level set, which is when its levels count.
+   let model = gatewayNativeModel(
+-      { provider, model: modelId, apiToken: "", behavesLike, capabilities, reasoning: "off" }, "");
++      { provider, model: modelId, apiToken: "", behavesLike, capabilities, gatewayRoute,
++        reasoning: "off" }, "");
+   return model?.reasoning ? getSupportedThinkingLevels(model) : [];
+ }
+ 
+@@ -454,9 +494,9 @@ function builtInReasoning(model: Model<Api>): BuiltInReasoning {
+  */
+ export function gatewayBuiltInReasoning(
+     provider: AiModelProvider, modelId: string, behavesLike?: string,
+-    capabilities?: GatewayModelCapabilities): BuiltInReasoning {
++    capabilities?: GatewayModelCapabilities, gatewayRoute?: GatewayRoute): BuiltInReasoning {
+   let model = gatewayNativeModel(
+-      { provider, model: modelId, apiToken: "", behavesLike, capabilities }, "");
++      { provider, model: modelId, apiToken: "", behavesLike, capabilities, gatewayRoute }, "");
+   return model ? builtInReasoning(model) : null;
+ }
+ 
+@@ -842,6 +882,14 @@ function toWellFormedJson(value: unknown): unknown {
+ export function getModel(env: Cloudflare.Env, config: AiModelConfig,
+                          initiator: AiChatAuthorInfo,
+                          options: ModelRoutingOptions = {}): ModelHandle {
++  // A gateway route exists only on the deployment's own gateway, so its models never ride a
++  // connected user's gateway, and need the deployment's.
++  if (config.provider === "ai-gateway-custom") {
++    let gateway = getAiGatewayConfig(env);
++    if (!gateway) throw new Error(`Model "${config.model}" runs only through an AI Gateway.`);
++    return getModelViaGateway(gateway, config, initiator, options);
++  }
++
+   // BYOK: a connected user's own Cloudflare account pays for everything (all providers, including
+   // Workers AI), routed through the user's own AI Gateway with unified billing. Honored regardless
+   // of whether a platform AI Gateway is configured, so connected users are always billed correctly.
+@@ -1148,6 +1196,8 @@ function getModelDirect(config: AiModelConfig, sessionAffinity?: string): ModelH
+       });
+     case "cloudflare-auto-router":
+       throw new Error("The Auto Router model runs only through an AI Gateway.");
++    case "ai-gateway-custom":
++      throw new Error(`Model "${config.model}" runs only through an AI Gateway.`);
+     default:
+       config.provider satisfies never;
+       throw new Error(`Unknown provider "${config.provider}".`);
+diff --git a/packages/workshop-backend/src/server.ts b/packages/workshop-backend/src/server.ts
+index 8d6286d2e..46c4eb459 100644
+--- a/packages/workshop-backend/src/server.ts
++++ b/packages/workshop-backend/src/server.ts
+@@ -338,7 +338,8 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
+     if (models) {
+       return {
+         enabled: true,
+-        enabledProviders: models.addableProviders,
++        // Models on the gateway's own routes are an admin's to add (see GatewayRoute).
++        enabledProviders: models.addableProviders.filter(p => p !== "ai-gateway-custom"),
+         builtInModelIds: models.all.map(model => model.id),
+         userModelsEnabled: models.userModels,
+       };
+diff --git a/packages/workshop-backend/src/user.ts b/packages/workshop-backend/src/user.ts
+index 8b566e902..d35dfde87 100644
+--- a/packages/workshop-backend/src/user.ts
++++ b/packages/workshop-backend/src/user.ts
+@@ -1778,6 +1778,9 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
+     if (config.provider === "cloudflare-auto-router") {
+       throw new Error("The Auto Router model runs only through an AI Gateway.");
+     }
++    if (config.provider === "ai-gateway-custom") {
++      throw new Error("AI Gateway custom route models are added by an administrator.");
++    }
+     for (let limit of [config.contextWindow, config.outputLimit]) {
+       if (limit !== undefined && !(Number.isSafeInteger(limit) && limit > 0)) {
+         throw new Error("Token limits must be positive integers.");
+diff --git a/packages/workshop-frontend-experimental/src/settings/ModelDialog.tsx b/packages/workshop-frontend-experimental/src/settings/ModelDialog.tsx
+index 1c7afb016..5d3d59a68 100644
+--- a/packages/workshop-frontend-experimental/src/settings/ModelDialog.tsx
++++ b/packages/workshop-frontend-experimental/src/settings/ModelDialog.tsx
+@@ -41,6 +41,7 @@ const KEY_PLACEHOLDER: Record<AiModelProvider, string> = {
+   cloudflare: 'API token',
+   ollama: 'Optional',
+   'cloudflare-auto-router': '',
++  'ai-gateway-custom': '',
+ }
+ 
+ const KEY_HINT: Partial<Record<AiModelProvider, string>> = {
+diff --git a/packages/workshop-frontend-experimental/src/settings/admin/models/modelForm.ts b/packages/workshop-frontend-experimental/src/settings/admin/models/modelForm.ts
+index 7b4c8fe1b..2480ec336 100644
+--- a/packages/workshop-frontend-experimental/src/settings/admin/models/modelForm.ts
++++ b/packages/workshop-frontend-experimental/src/settings/admin/models/modelForm.ts
+@@ -30,6 +30,7 @@ export const PROVIDER_LABELS: Record<AiModelProvider, string> = {
+   cloudflare: 'Cloudflare Workers AI',
+   ollama: 'Ollama',
+   'cloudflare-auto-router': 'AI Gateway Auto Router',
++  'ai-gateway-custom': 'AI Gateway custom routes',
+ }
+ 
+ /** Each reasoning level's name as the Models tab shows it. */
+diff --git a/packages/workshop-frontend-experimental/src/settings/admin/models/modelsDev.ts b/packages/workshop-frontend-experimental/src/settings/admin/models/modelsDev.ts
+index 03fe668f3..db566b028 100644
+--- a/packages/workshop-frontend-experimental/src/settings/admin/models/modelsDev.ts
++++ b/packages/workshop-frontend-experimental/src/settings/admin/models/modelsDev.ts
+@@ -28,6 +28,8 @@ const MODELS_DEV_PROVIDER_IDS: Record<AiModelProvider, string | null> = {
+   ollama: null,
+   // No model can be added under it: Auto Router is the gateway's one model of its own.
+   'cloudflare-auto-router': null,
++  // A route's models are whatever its gateway provider serves.
++  'ai-gateway-custom': null,
+ }
+ 
+ // The longest ID or name the server accepts for an added model.
+diff --git a/packages/workshop-frontend-experimental/src/settings/modelForm.ts b/packages/workshop-frontend-experimental/src/settings/modelForm.ts
+index b2284452b..ca7d6d122 100644
+--- a/packages/workshop-frontend-experimental/src/settings/modelForm.ts
++++ b/packages/workshop-frontend-experimental/src/settings/modelForm.ts
+@@ -58,6 +58,7 @@ export const PROVIDER_NAMES: Record<AiModelProvider, string> = {
+   cloudflare: 'Cloudflare Workers AI',
+   ollama: 'Ollama',
+   'cloudflare-auto-router': 'AI Gateway Auto Router',
++  'ai-gateway-custom': 'AI Gateway custom routes',
+ }
+ 
+ /** Where Ollama runs on the user’s own machine, unless they moved it. */
+@@ -75,7 +76,8 @@ export const userModelsAllowed = (info: AiGatewayInfo) => !info.enabled || info.
+  */
+ export const providerChoices = (info: AiGatewayInfo): AiModelProvider[] =>
+   (Object.keys(SUGGESTED_MODELS) as AiModelProvider[]).filter((provider) =>
+-    provider !== 'cloudflare-auto-router' && (!info.enabled || info.enabledProviders.includes(provider)))
++    provider !== 'cloudflare-auto-router' && provider !== 'ai-gateway-custom' &&
++    (!info.enabled || info.enabledProviders.includes(provider)))
+ 
+ /**
+  * Whether a model judges rather than chats (a decision model): a gadget can be given it, but it
+diff --git a/packages/workshop-frontend/src/AddModelModal.tsx b/packages/workshop-frontend/src/AddModelModal.tsx
+index 13f1ae76d..30e1d6bc9 100644
+--- a/packages/workshop-frontend/src/AddModelModal.tsx
++++ b/packages/workshop-frontend/src/AddModelModal.tsx
+@@ -42,6 +42,8 @@ const API_TOKEN_PLACEHOLDERS: Record<AiModelProvider, string> = {
+   ollama: '(optional)',
+   // Never shown: Auto Router's one model is the deployment's (see AiGatewayInfo.enabledProviders).
+   'cloudflare-auto-router': '',
++  // Never shown: a gateway route's models are the deployment admin's to add.
++  'ai-gateway-custom': '',
+ }
+ 
+ // Providers whose client can send no API key at all, so a proxy that extra headers authenticate
+@@ -88,6 +90,8 @@ function buildOptions(gatewayMode: boolean, enabledProviders: Set<string> | null
+   for (const provider of providerOrder) {
+     // Auto Router's one model is the deployment's; it runs only through a gateway.
+     if (provider === 'cloudflare-auto-router') continue
++    // A gateway route's models are added by the deployment's admin, on the Models tab.
++    if (provider === 'ai-gateway-custom') continue
+     if (enabledProviders && !enabledProviders.has(provider)) continue
+ 
+     // In gateway mode, suggested models are already built-in, so don't list them.
+diff --git a/packages/workshop-frontend/src/features/ai-models/AddGatewayModelForm.tsx b/packages/workshop-frontend/src/features/ai-models/AddGatewayModelForm.tsx
+index f374423ff..bcd208ae5 100644
+--- a/packages/workshop-frontend/src/features/ai-models/AddGatewayModelForm.tsx
++++ b/packages/workshop-frontend/src/features/ai-models/AddGatewayModelForm.tsx
+@@ -7,6 +7,7 @@ import type {
+   GatewayModel,
+   GatewayModelCapabilities,
+   GatewayModelLevelTest,
++  GatewayRoute,
+   ReasoningLevel,
+ } from '@gadgets/workshop-shared/api'
+ import { GatewayLevelTestsStatus, GatewayTestButton } from './GatewayTest'
+@@ -30,6 +31,20 @@ const MODEL_ID = {
+   description:
+     'The model’s name in the provider’s API. Chats and preferences refer to the model by it.',
+ }
++const GATEWAY_ROUTE = {
++  label: 'Gateway route',
++  description:
++    'The AI Gateway provider path, e.g. custom-openrouter for a custom provider with slug ' +
++    'openrouter. Each model has its own, so any number of custom providers can be used.',
++}
++const ENDPOINT_PATH = {
++  label: 'Endpoint path',
++  description:
++    'The request path under the route. v1/chat/completions speaks OpenAI Chat Completions, ' +
++    'v1/responses the OpenAI Responses API, v1/messages Anthropic Messages.',
++}
++const ROUTE_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
++const ENDPOINT_PATH_FORM = /^(?:[A-Za-z0-9._~-]+\/)*(?:chat\/completions|responses|v1\/messages)$/
+ const TEST_HELP =
+   'Test sends the model described here one request with no reasoning level set and one at each ' +
+   'reasoning level it would list once added. Each request can use up to 2,048 output tokens, ' +
+@@ -43,12 +58,14 @@ const TEST_HELP =
+  * show only while the form describes that model, and an edit and an add each forget them.
+  */
+ export const AddGatewayModelForm = ({
+-  providers, behavesLikeOptions, disabled, suggestions, onAdd, onTest,
++  providers, behavesLikeOptions, knownRoutes = [], disabled, suggestions, onAdd, onTest,
+ }: {
+   /** The providers a model may be added under. Not empty. */
+   providers: readonly AiModelProvider[]
+   /** The models, of any provider, that a new model of the same provider may behave like. */
+   behavesLikeOptions: readonly GatewayModel[]
++  /** The gateway routes models already use, suggested for a new AI Gateway custom route model. */
++  knownRoutes?: readonly string[]
+   /**
+    * Whether the form is locked, because a write to the models is in flight. Its test writes
+    * nothing, so it is not locked.
+@@ -76,6 +93,8 @@ export const AddGatewayModelForm = ({
+   const [name, setName] = useState('')
+   const [contextWindow, setContextWindow] = useState('')
+   const [outputLimit, setOutputLimit] = useState('')
++  const [route, setRoute] = useState('')
++  const [endpointPath, setEndpointPath] = useState('v1/chat/completions')
+   const [chosenBehavesLike, setChosenBehavesLike] = useState<string | null>(null)
+   // What is stated of the model: null and an empty list each state nothing.
+   const [imageInput, setImageInput] = useState<boolean | null>(null)
+@@ -93,9 +112,18 @@ export const AddGatewayModelForm = ({
+   const nameRef = useRef<HTMLInputElement>(null)
+   const contextWindowRef = useRef<HTMLInputElement>(null)
+   const outputLimitRef = useRef<HTMLInputElement>(null)
++  const routeRef = useRef<HTMLInputElement>(null)
++  const endpointPathRef = useRef<HTMLInputElement>(null)
+ 
+   const provider = providers.includes(chosenProvider) ? chosenProvider : providers[0]
+-  const behavesLikeOffered = behavesLikeOptions.filter((option) => option.provider === provider)
++  const routed = provider === 'ai-gateway-custom'
++  const gatewayRoute: GatewayRoute = { route: route.trim(), endpointPath: endpointPath.trim() }
++  const routeValid = ROUTE_NAME.test(gatewayRoute.route)
++  const endpointPathValid = ENDPOINT_PATH_FORM.test(gatewayRoute.endpointPath) &&
++    !gatewayRoute.endpointPath.split('/').some((segment) => segment === '.' || segment === '..')
++  // A routed model is no provider's of ours, so it borrows from none.
++  const behavesLikeOffered =
++    routed ? [] : behavesLikeOptions.filter((option) => option.provider === provider)
+   const behavesLike = behavesLikeOffered.find((option) => option.id === chosenBehavesLike)
+   // The chosen provider's suggestions whose ID holds what is typed. Matched here rather than by
+   // the field, which would report itself expanded over a list with nothing in it.
+@@ -112,15 +140,26 @@ export const AddGatewayModelForm = ({
+       ref: outputLimitRef,
+       error: outputLimitTokens === null ? `${TOKEN_LIMIT_ERROR}, or leave this blank` : undefined,
+     },
++    {
++      ref: routeRef,
++      error: !routed || routeValid ? undefined
++        : 'Enter a route of lowercase letters, digits and single hyphens',
++    },
++    {
++      ref: endpointPathRef,
++      error: !routed || endpointPathValid ? undefined
++        : 'Enter a path ending in chat/completions, responses or v1/messages',
++    },
+   ]
+-  const [idError, nameError, contextWindowError, outputLimitError] =
++  const [idError, nameError, contextWindowError, outputLimitError, routeError, endpointPathError] =
+     fields.map((field) => (errorsShown ? field.error : undefined))
+   const capabilities: GatewayModelCapabilities = {
+     ...(imageInput !== null && { imageInput }),
+     ...(reasoningLevels.length > 0 && { reasoningLevels }),
+   }
+   const model: GatewayModel | null =
+-    id.trim() && name.trim() && contextWindowTokens && outputLimitTokens !== null
++    id.trim() && name.trim() && contextWindowTokens && outputLimitTokens !== null &&
++    (!routed || (routeValid && endpointPathValid))
+       ? {
+           provider,
+           id: id.trim(),
+@@ -129,6 +168,7 @@ export const AddGatewayModelForm = ({
+           ...(outputLimitTokens && { outputLimit: outputLimitTokens }),
+           ...(behavesLike && { behavesLike: behavesLike.id }),
+           ...(Object.keys(capabilities).length > 0 && { capabilities }),
++          ...(routed && { gatewayRoute }),
+         }
+       : null
+   // A test is kept under the model it is of. The form comes to describe another model without an
+@@ -157,6 +197,8 @@ export const AddGatewayModelForm = ({
+     setName('')
+     setContextWindow('')
+     setOutputLimit('')
++    setRoute('')
++    setEndpointPath('v1/chat/completions')
+     setChosenBehavesLike(null)
+     setImageInput(null)
+     setReasoningLevels([])
+@@ -219,7 +261,36 @@ export const AddGatewayModelForm = ({
+           </Select.Option>
+         ))}
+       </Select>
+-      {suggestions ? (
++      {routed && (
++        <>
++          <Input
++            ref={routeRef}
++            label={GATEWAY_ROUTE.label}
++            description={GATEWAY_ROUTE.description}
++            placeholder="custom-openrouter"
++            list="gateway-route-options"
++            value={route}
++            disabled={disabled}
++            onChange={edit(setRoute)}
++            error={routeError}
++            aria-invalid={routeError !== undefined}
++          />
++          <datalist id="gateway-route-options">
++            {knownRoutes.map((known) => <option key={known} value={known} />)}
++          </datalist>
++          <Input
++            ref={endpointPathRef}
++            label={ENDPOINT_PATH.label}
++            description={ENDPOINT_PATH.description}
++            value={endpointPath}
++            disabled={disabled}
++            onChange={edit(setEndpointPath)}
++            error={endpointPathError}
++            aria-invalid={endpointPathError !== undefined}
++          />
++        </>
++      )}
++      {suggestions && !routed ? (
+         // Kumo's Autocomplete hands out no ref to its input, and takes neither a focus handler nor
+         // aria-invalid for it, so all three go through this wrapper.
+         <div
+diff --git a/packages/workshop-frontend/src/features/ai-models/AdminModelsPanel.test.tsx b/packages/workshop-frontend/src/features/ai-models/AdminModelsPanel.test.tsx
+index c67af5875..09c65b1d7 100644
+--- a/packages/workshop-frontend/src/features/ai-models/AdminModelsPanel.test.tsx
++++ b/packages/workshop-frontend/src/features/ai-models/AdminModelsPanel.test.tsx
+@@ -454,6 +454,48 @@ describe('AdminModelsPanel', () => {
+     }
+   }
+ 
++  describe('adding an AI Gateway custom route model', () => {
++    const CUSTOM: GatewayModels = { ...GATEWAY_MODELS, providers: ['ai-gateway-custom'] }
++    const VALID = { id: 'openai/gpt-5.6-sol', name: 'GPT-5.6 Sol', contextWindow: '400000' }
++
++    it('sends the route and endpoint path with the model', async () => {
++      const { addGatewayModel } = await render({ gatewayModels: CUSTOM })
++      await fillAddForm(VALID)
++      await type(labeledInput('Gateway route'), ' custom-openrouter ')
++      await type(labeledInput('Endpoint path'), 'v1/responses')
++
++      await click(button('Add model'))
++
++      expect(addGatewayModel).toHaveBeenCalledExactlyOnceWith({
++        provider: 'ai-gateway-custom', id: 'openai/gpt-5.6-sol', name: 'GPT-5.6 Sol',
++        contextWindow: 400000,
++        gatewayRoute: { route: 'custom-openrouter', endpointPath: 'v1/responses' },
++      })
++    })
++
++    it.each([
++      ['an empty route', '', 'v1/chat/completions', 'Gateway route'],
++      ['a route with a slash', 'custom/x', 'v1/chat/completions', 'Gateway route'],
++      ['a path no API answers on', 'custom-x', 'v1/embeddings', 'Endpoint path'],
++      ['a path that climbs', 'custom-x', '../chat/completions', 'Endpoint path'],
++    ])('refuses %s and points at the field', async (_case, route, path, invalidField) => {
++      const { addGatewayModel } = await render({ gatewayModels: CUSTOM })
++      await fillAddForm(VALID)
++      await type(labeledInput('Gateway route'), route)
++      await type(labeledInput('Endpoint path'), path)
++
++      await click(button('Add model'))
++
++      expect(addGatewayModel).not.toHaveBeenCalled()
++      expect(labeledInput(invalidField).getAttribute('aria-invalid')).toBe('true')
++    })
++
++    it('shows no route fields for a provider of its own', async () => {
++      await render()
++      expect(() => labeledInput('Gateway route')).toThrow('No label Gateway route')
++    })
++  })
++
+   describe('outside AI Gateway mode', () => {
+     it('explains where models are managed instead of offering controls', async () => {
+       await render({ gatewayModels: undefined })
+diff --git a/packages/workshop-frontend/src/features/ai-models/AdminModelsPanel.tsx b/packages/workshop-frontend/src/features/ai-models/AdminModelsPanel.tsx
+index aff9d0a5a..8bef79771 100644
+--- a/packages/workshop-frontend/src/features/ai-models/AdminModelsPanel.tsx
++++ b/packages/workshop-frontend/src/features/ai-models/AdminModelsPanel.tsx
+@@ -426,6 +426,8 @@ export const AdminModelsPanel = ({ admin, gatewayModels, onChanged }: {
+                 providers={gatewayModels.providers}
+                 behavesLikeOptions={
+                   gatewayModels.models.filter((model) => !model.added && model.runtimeKnown)}
++                knownRoutes={[...new Set(gatewayModels.models.flatMap((model) =>
++                  model.gatewayRoute ? [model.gatewayRoute.route] : []))]}
+                 disabled={busy}
+                 suggestions={suggestions}
+                 onAdd={(model) => write(() => admin.addGatewayModel(model))}
+diff --git a/packages/workshop-frontend/src/features/ai-models/GatewayModelRow.tsx b/packages/workshop-frontend/src/features/ai-models/GatewayModelRow.tsx
+index 59e00e4fe..23e1cfe52 100644
+--- a/packages/workshop-frontend/src/features/ai-models/GatewayModelRow.tsx
++++ b/packages/workshop-frontend/src/features/ai-models/GatewayModelRow.tsx
+@@ -183,6 +183,11 @@ export const GatewayModelRow = ({
+           Context window: {tokenCount(model.contextWindow)}
+           {model.outputLimit !== undefined && ` · Output limit: ${tokenCount(model.outputLimit)}`}
+         </p>
++        {model.gatewayRoute !== undefined && (
++          <p className="mt-0.5 break-all font-mono text-xs text-kumo-subtle">
++            {model.gatewayRoute.route}/{model.gatewayRoute.endpointPath}
++          </p>
++        )}
+         {model.behavesLike !== undefined && (
+           <p className="mt-0.5 text-xs text-kumo-subtle">
+             Behaves like{' '}
+diff --git a/packages/workshop-frontend/src/features/ai-models/modelForm.ts b/packages/workshop-frontend/src/features/ai-models/modelForm.ts
+index e3156cdd5..5758a1c4a 100644
+--- a/packages/workshop-frontend/src/features/ai-models/modelForm.ts
++++ b/packages/workshop-frontend/src/features/ai-models/modelForm.ts
+@@ -14,6 +14,7 @@ export const PROVIDER_LABELS: Record<AiModelProvider, string> = {
+   cloudflare: 'Cloudflare Workers AI',
+   ollama: 'Ollama',
+   'cloudflare-auto-router': 'AI Gateway Auto Router',
++  'ai-gateway-custom': 'AI Gateway custom routes',
+ }
+ 
+ /** Each reasoning level's name as the Models tab shows it. */
+diff --git a/packages/workshop-frontend/src/features/ai-models/modelsDev.ts b/packages/workshop-frontend/src/features/ai-models/modelsDev.ts
+index a9a2248e5..d01c99c5e 100644
+--- a/packages/workshop-frontend/src/features/ai-models/modelsDev.ts
++++ b/packages/workshop-frontend/src/features/ai-models/modelsDev.ts
+@@ -26,6 +26,8 @@ const MODELS_DEV_PROVIDER_IDS: Record<AiModelProvider, string | null> = {
+   ollama: null,
+   // No model can be added under it: Auto Router is the gateway's one model of its own.
+   'cloudflare-auto-router': null,
++  // A route's models are whatever its gateway provider serves.
++  'ai-gateway-custom': null,
+ }
+ 
+ // The longest ID or name the server accepts for an added model.
+diff --git a/packages/workshop-shared/src/api.ts b/packages/workshop-shared/src/api.ts
+index b795c5f2a..e28ae9c85 100644
+--- a/packages/workshop-shared/src/api.ts
++++ b/packages/workshop-shared/src/api.ts
+@@ -5058,7 +5058,45 @@ export type CloudflareAccountOption = {
+  * model behind each request (see AUTO_ROUTER_MODEL_ID); it exists only inside a gateway.
+  */
+ export type AiModelProvider =
+-    "openai" | "anthropic" | "google" | "cloudflare" | "ollama" | "cloudflare-auto-router";
++    "openai" | "anthropic" | "google" | "cloudflare" | "ollama" | "cloudflare-auto-router" |
++    "ai-gateway-custom";
++
++/**
++ * Where on the deployment's AI Gateway a model of provider "ai-gateway-custom" is served. Each
++ * such model carries its own route, so a deployment can serve any number of the gateway's custom
++ * providers (and native provider routes the Workshop has no adapter for) side by side.
++ */
++export type GatewayRoute = {
++  /**
++   * The gateway's provider path segment, e.g. "custom-openrouter" for a custom provider whose
++   * slug is "openrouter", or a native route such as "groq". Lowercase letters, digits and
++   * single hyphens.
++   */
++  route: string;
++
++  /**
++   * The request path under the route, without a leading slash. Its ending picks the API spoken:
++   * "chat/completions" OpenAI Chat Completions, "responses" the OpenAI Responses API,
++   * "v1/messages" Anthropic Messages. E.g. "v1/chat/completions".
++   */
++  endpointPath: string;
++};
++
++/**
++ * The API a GatewayRoute's endpoint path speaks and how many of its final segments that API's
++ * client appends itself, or undefined for a path that names none. The OpenAI SDK appends
++ * "chat/completions" or "responses" to its base URL; the Anthropic SDK appends "v1/messages".
++ */
++export function gatewayRouteApi(endpointPath: string): {
++  api: "openai-completions" | "openai-responses" | "anthropic-messages";
++  appended: number;
++} | undefined {
++  let path = `/${endpointPath}`;
++  if (path.endsWith("/chat/completions")) return { api: "openai-completions", appended: 2 };
++  if (path.endsWith("/responses")) return { api: "openai-responses", appended: 1 };
++  if (path.endsWith("/v1/messages")) return { api: "anthropic-messages", appended: 2 };
++  return undefined;
++}
+ 
+ /** The model ID of AI Gateway's Auto Router, the one model of "cloudflare-auto-router". */
+ export const AUTO_ROUTER_MODEL_ID = "cloudflare/auto";
+@@ -5222,6 +5260,9 @@ export type GatewayModel = {
+    * own ID, where each stated fact comes ahead of what `behavesLike` lends.
+    */
+   capabilities?: GatewayModelCapabilities;
++
++  /** Where the gateway serves the model. Present exactly when `provider` is "ai-gateway-custom". */
++  gatewayRoute?: GatewayRoute;
+ };
+ 
+ /** A model a deployment provides through AI Gateway, as its admin sees it. */
+@@ -5382,6 +5423,12 @@ export type AiModelConfig = {
+    */
+   capabilities?: GatewayModelCapabilities;
+ 
++  /**
++   * Where the deployment's gateway serves the model (see GatewayModel.gatewayRoute). Set only on
++   * the "ai-gateway-custom" models a deployment's admin added to its AI Gateway.
++   */
++  gatewayRoute?: GatewayRoute;
++
+   /** The pool the Auto Router model picks from; absent, the gateway's default pool applies. */
+   autoRouterPool?: AutoRouterPool;
+ };
+@@ -5401,7 +5448,7 @@ export type AutoRouterPool = { models: string[] } | { providers: AiModelProvider
+  */
+ export type RedactedAiModelConfig = Omit<AiModelConfig,
+     "apiToken" | "extraHeaders" | "reasoning" | "compactionInputBudget" | "behavesLike" |
+-    "capabilities" | "autoRouterPool"> & {
++    "capabilities" | "autoRouterPool" | "gatewayRoute"> & {
+   /**
+    * `AiModelConfig.apiToken`, or null if withheld.
+    *
+@@ -5556,6 +5603,9 @@ const SUGGESTED_MODEL_CATALOG = {
+   },
+   "ollama": {
+   },
++  // Models of the gateway's custom providers are only ever added by a deployment's admin.
++  "ai-gateway-custom": {
++  },
+ } satisfies Record<AiModelProvider, Record<string, SuggestedModel>>;
+ 
+ /**
+diff --git a/plans/ai-gateway-custom-routes.md b/plans/ai-gateway-custom-routes.md
+new file mode 100644
+index 000000000..c26863abd
+--- /dev/null
++++ b/plans/ai-gateway-custom-routes.md
+@@ -0,0 +1,44 @@
++# AI Gateway custom route models (overlay)
++
++## Status
++
++Implemented by the overlay patch `0001-feat-add-AI-Gateway-custom-route-models.patch`.
++
++## Problem
++
++Upstream's admin **Models** tab adds AI Gateway models only under the Workshop's own providers
++(`anthropic`, `openai`, `google`, `cloudflare`). A deployment's gateway can also serve custom
++providers (`custom-{slug}`, e.g. an OpenRouter account) and native routes the Workshop has no
++adapter for (e.g. `groq`). Those models could not be offered.
++
++## Design
++
++- One more `AiModelProvider`, `ai-gateway-custom`, with no suggested models. It is enabled like
++  any provider (`CF_AI_GATEWAY_PROVIDERS` or the Models tab).
++- Each model added under it carries a `GatewayRoute`: `route` (the gateway's provider path
++  segment) and `endpointPath`. Routes are per model, so any number of custom providers are served
++  side by side, and adding a provider means adding a model that names its route.
++- The endpoint path's ending picks the API (`gatewayRouteApi()` in `workshop-shared/api.ts`):
++  `chat/completions` OpenAI Chat Completions, `responses` the OpenAI Responses API, `v1/messages`
++  Anthropic Messages. The part each SDK appends itself is stripped from the base URL.
++- `gatewayNativeModel()` in `ai-models.ts` builds the descriptor at
++  `{gateway root}/{route}/{prefix}` over the binding or HTTPS, with the gateway's own
++  authorization and the SDKs' auth headers suppressed, so the gateway's stored provider key
++  applies.
++- `getModel()` routes these models through the deployment's gateway even for a user with a
++  connected Cloudflare account: the route exists only there.
++- Validation (`sanitizeGatewayRoute()` in `admin-config.ts`): route `^[a-z0-9]+(-[a-z0-9]+)*$`;
++  endpoint path of plain segments, no `.`/`..`, escapes, query or fragment.
++- Such a model states its own capabilities (image input, reasoning levels) and borrows no other
++  model's flags (`behavesLike` is refused). Without stated levels, Responses and Messages models
++  reason and Chat Completions models do not.
++- Users cannot add models under the provider; only an admin can, on the Models tab.
++
++## Known gaps
++
++- A custom model's ID is also the model name sent upstream, and must be unique among the
++  deployment's gateway models.
++- The binding transport to custom routes has not been checked against a live gateway.
++  `CF_AI_GATEWAY_USE_BINDING=false` routes over HTTPS instead.
++- Stored entries of the earlier overlay design (`aiGatewayCustomModels`, `aig-custom:` IDs) are
++  not migrated.
+-- 
+2.43.0
+

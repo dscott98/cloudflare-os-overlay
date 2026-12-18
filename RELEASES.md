@@ -2,6 +2,7 @@
 
 | Overlay version | Upstream commit | Status | Notes |
 | --- | --- | --- | --- |
+| `0.1.0-candidate.10` | `19ad1723e28ceb97b126f1e3370a1559652b2899` | candidate | Rebuilt the overlay on upstream main (496 commits). Upstream now ships its own admin **Models** tab for AI Gateway models (#616, #657), so the patch no longer keeps a parallel `aiGatewayCustomModels` catalog or an Add AI Model dialog branch. It adds an `ai-gateway-custom` provider to that tab, and each model carries its own gateway route and endpoint path, so any number of custom providers are served at once. Fixes the earlier `v1/messages` route, which built a `.../v1/v1/messages` URL. Drops bare `completions` paths, which were sent to `chat/completions` anyway. Patch shrinks from 1,469 to 813 inserted lines. |
 | `0.1.0-candidate.9` | `b09c64cb66c13eb106f5f825e8c5f71636f09eb8` | candidate | Rebased the deployment AI Gateway custom-model patch onto upstream main through the `Owner-invites-only latch for workspaces that observed opted-in sensitive data` (#523) and `Add shared UI package and hierarchical list` (#484) commits; patch applies cleanly (no merge conflicts) and `pnpm lint`/`pnpm test` pass against the new base. Future deployment hostname is `steward.simplifying.cloud` (downstream input; not baked into overlay configuration). |
 | `0.1.0-candidate.8` | `bdc5c85daf5e9c7fc80799c3fe042cd38e25add0` | candidate | Rebased the deployment AI Gateway custom-model patch onto upstream main (69 commits, including the `normalizeAdminConfig` admin-config refactor, agent catalog-per-turn loading, the evals suite, user directory, and restricted-data governance); updated `DOWNSTREAM.md` to the single-patch reality; retained upstream's complete `pnpm lint` verification; fixed the sync workflow's RELEASES row insertion. |
 | `0.1.0-candidate.7` | `af56a9d79d8a60ebed8dabb11b075cd88efc1b87` | candidate | Extended deployment AI Gateway custom model routing to support non-chat completion endpoints including OpenAI Responses API (`v1/responses` for models like `gpt-5.6-sol`), Anthropic Messages (`v1/messages`), and text completions (`v1/completions`) with dynamic stream protocol resolution and test coverage. |
@@ -20,5 +21,14 @@ User-reported data-plane validation against `gateway.ai.cloudflare.com` succeede
 Live admin persistence and non-admin configuration/credential isolation were not exercised: no deployed Workshop instance exists in this worktree, and starter checkout, resource creation, and deployment remain downstream work. The user supplied prior `./scripts/verify-release.sh` results against the new pin as evidence for these boundaries: `admin-config.test.ts`, `ai-models.test.ts`, and `user-verifier.test.ts` coverage; 51 unit-test files / 850 passed, plus 2 integration-test files / 5 passed and 4 skipped, with zero failures. These results were not rerun in this evidence-recording phase. OpenAI/Anthropic protocol behavior and remaining provider-specific routes remain captain-accepted assumptions per `firstmate 005.msg`, not live-verified results.
 
 Live deployment-only admin isolation and non-Cloudflare provider protocol validation are explicitly deferred to the downstream deployment task by captain acceptance; they do not block this overlay update.
+
+### Candidate.10 evidence
+
+- Upstream: `https://github.com/cloudflare/cloudflare-os.git` at `19ad1723e28ceb97b126f1e3370a1559652b2899`, 496 commits ahead of `b09c64cb`. Candidate.9's patch failed `git am --3way` with 53 conflict hunks in 13 files, so it was rebuilt on upstream's Models tab rather than rebased.
+- Patch: `0001-feat-add-AI-Gateway-custom-route-models.patch`, SHA-256 in `PATCHES.sha256`.
+- Verification: see the candidate.10 commit message for the `./scripts/verify-release.sh` result. New tests: `packages/workshop-backend/__tests__/ai-gateway-custom-routes.test.ts` (23, including captured request URLs for each endpoint shape over HTTPS) and 6 form tests in `AdminModelsPanel.test.tsx`.
+- Not verified live: no request reached a real gateway from this environment. The Workers AI binding transport to custom routes is untested; `CF_AI_GATEWAY_USE_BINDING=false` is the fallback.
+- Not migrated: candidate.9's stored `aiGatewayCustomModels` entries and `aig-custom:` model IDs. No deployed instance was recorded, so nothing is expected to need migration; any such models must be re-added on the Models tab.
+- No secrets are included.
 
 A production entry requires a published bundle checksum, detached signature, public-key location, and successful test evidence.
