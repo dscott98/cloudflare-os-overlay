@@ -1,4 +1,4 @@
-From 5a37a8b41bae22b7fbfd3b1df125e53cf3f45e01 Mon Sep 17 00:00:00 2001
+From ea9df2e0233cfe350de4266437c68a93f45104db Mon Sep 17 00:00:00 2001
 From: Overlay Maintainer <overlay@local>
 Date: Fri, 18 Dec 2026 03:23:11 +0000
 Subject: [PATCH] feat: add AI Gateway custom route models
@@ -26,6 +26,7 @@ Blueprint can add a gateway route.
  DOWNSTREAM.md                                 |  50 +++++
  docs/gadgets-implementation-review.md         | 208 ++++++++++++++++++
  docs/public-server.md                         |  12 +
+ .../__tests__/ai-gateway-cost.test.ts         |   3 +-
  .../__tests__/admin-settings-audit.test.ts    |   3 +-
  .../__tests__/admin-settings-models.test.ts   |  12 +-
  .../ai-gateway-custom-routes.test.ts          | 201 +++++++++++++++++
@@ -49,7 +50,7 @@ Blueprint can add a gateway route.
  .../src/features/ai-models/modelsDev.ts       |   2 +
  packages/workshop-shared/src/api.ts           |  54 ++++-
  plans/ai-gateway-custom-routes.md             |  44 ++++
- 27 files changed, 828 insertions(+), 28 deletions(-)
+ 28 files changed, 830 insertions(+), 29 deletions(-)
  create mode 100644 DOWNSTREAM.md
  create mode 100644 docs/gadgets-implementation-review.md
  create mode 100644 packages/workshop-backend/__tests__/ai-gateway-custom-routes.test.ts
@@ -360,6 +361,27 @@ index 3d5477ca3..a87e15bfc 100644
  A deployment can start with Models tab settings already in place: `ADMIN_CONFIG_SEED` is a JSON
  object of the admin config's model fields (`modelModes`, `addedProviders`, `providerOrder`,
  `addedModels`, `modelOrder`, `modelSettings`, `defaultReasoning`, `userModelsEnabled` and
+diff --git a/packages/integration-tests/__tests__/ai-gateway-cost.test.ts b/packages/integration-tests/__tests__/ai-gateway-cost.test.ts
+index 4ba4d3c27..9a56b9b70 100644
+--- a/packages/integration-tests/__tests__/ai-gateway-cost.test.ts
++++ b/packages/integration-tests/__tests__/ai-gateway-cost.test.ts
+@@ -395,6 +395,7 @@ it("an admin turns on a provider beside the environment's, and tests what one an
+     offProvider("cloudflare-auto-router"),
+     { provider: "cloudflare", enabledBy: "environment" },
+     offProvider("anthropic"), offProvider("openai"), offProvider("google"),
++    offProvider("ai-gateway-custom"),
+   ]);
+   expect(await api.getAiConfig()).toMatchObject({ enabledProviders: ["cloudflare"] });
+   await expect(api.addModel(mine, mineConfig))
+@@ -411,7 +412,7 @@ it("an admin turns on a provider beside the environment's, and tests what one an
+       providerSettings: [
+         offProvider("cloudflare-auto-router"), before.providerSettings[1],
+         { provider: "anthropic", enabledBy: "admin" },
+-        offProvider("openai"), offProvider("google"),
++        offProvider("openai"), offProvider("google"), offProvider("ai-gateway-custom"),
+       ],
+       models: on.models,
+     });
 diff --git a/packages/workshop-backend/__tests__/admin-settings-audit.test.ts b/packages/workshop-backend/__tests__/admin-settings-audit.test.ts
 index 966e0de12..986cc3602 100644
 --- a/packages/workshop-backend/__tests__/admin-settings-audit.test.ts
