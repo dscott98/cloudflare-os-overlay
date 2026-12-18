@@ -39,4 +39,7 @@ jobs:
           GIT_AUTHOR_NAME: "GitHub Actions"
           GIT_AUTHOR_EMAIL: "actions@github.com"
           OVERLAY_INSTALL_CHROMIUM: "1"
+          # Upstream CI gives each of its slowest suites a runner; here every suite shares one, so a
+          # suite can outlast upstream's 900 s per-task cap. The idle watchdog still applies.
+          TESTS_WITH_TIMEOUT_MAX_SECONDS: "2400"
         run: ./scripts/verify-release.sh
