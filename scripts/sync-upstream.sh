@@ -98,6 +98,12 @@ fi
 
 echo "Installing candidate dependencies..."
 pnpm --dir "$worktree" install --frozen-lockfile
+# Upstream's browser tests (configurator-ui's generated-frame test among them) launch Chromium,
+# which Playwright downloads outside node_modules. Upstream CI installs it the same way. Opt-in,
+# so a local run does not download a browser or install system packages.
+if [[ "${OVERLAY_INSTALL_CHROMIUM:-}" == "1" ]]; then
+  pnpm --dir "$worktree" --filter @gadgets/workshop-frontend exec playwright install --with-deps chromium
+fi
 
 echo "Running linter and typecheck..."
 set +e

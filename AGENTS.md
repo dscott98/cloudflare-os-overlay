@@ -19,3 +19,4 @@ The end-to-end sync workflow is documented in `.agents/skills/cloudflare-os-over
 - The overlay stays deployment-independent: hostname, Access, Worker naming, and Cloudflare resource creation are owned by the downstream starter/deployment task and must never appear in overlay source configuration.
 - Upstream owns the AI Gateway model catalog (`GatewayModels`, admin Models tab). Extend it, as the `ai-gateway-custom` provider does; never add a parallel model catalog or admin dialog in the overlay patch.
 - Upstream needs Node 24 (`URLPattern`). On Node 22, `configurator-ui` tests fail and stop the rest of `pnpm test`.
+- Upstream has Playwright browser tests. CI sets `OVERLAY_INSTALL_CHROMIUM=1` so `verify-release.sh` and `sync-upstream.sh` run `playwright install --with-deps chromium` in the candidate worktree; locally, without it, `configurator-ui/build/frame.test.ts` fails unless a matching Chromium is already installed.

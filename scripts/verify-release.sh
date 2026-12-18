@@ -53,6 +53,12 @@ git -C "$submodule" worktree add --detach "$worktree" "$expected" >/dev/null
 git -C "$worktree" am --3way "$root"/patches/*.patch >/dev/null
 
 pnpm --dir "$worktree" install --frozen-lockfile
+# Upstream's browser tests (configurator-ui's generated-frame test among them) launch Chromium,
+# which Playwright downloads outside node_modules. Upstream CI installs it the same way. Opt-in,
+# so a local run does not download a browser or install system packages.
+if [[ "${OVERLAY_INSTALL_CHROMIUM:-}" == "1" ]]; then
+  pnpm --dir "$worktree" --filter @gadgets/workshop-frontend exec playwright install --with-deps chromium
+fi
 pnpm --dir "$worktree" lint
 pnpm --dir "$worktree" test
 
