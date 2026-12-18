@@ -1,4 +1,4 @@
-From 2ec86240829fcdf7aeb3cca86c0897f987cd9720 Mon Sep 17 00:00:00 2001
+From 5a37a8b41bae22b7fbfd3b1df125e53cf3f45e01 Mon Sep 17 00:00:00 2001
 From: Overlay Maintainer <overlay@local>
 Date: Fri, 18 Dec 2026 03:23:11 +0000
 Subject: [PATCH] feat: add AI Gateway custom route models
@@ -26,7 +26,10 @@ Blueprint can add a gateway route.
  DOWNSTREAM.md                                 |  50 +++++
  docs/gadgets-implementation-review.md         | 208 ++++++++++++++++++
  docs/public-server.md                         |  12 +
+ .../__tests__/admin-settings-audit.test.ts    |   3 +-
+ .../__tests__/admin-settings-models.test.ts   |  12 +-
  .../ai-gateway-custom-routes.test.ts          | 201 +++++++++++++++++
+ .../__tests__/ai-gateway.test.ts              |   8 +-
  packages/workshop-backend/src/admin-config.ts |  38 +++-
  .../workshop-backend/src/admin-settings.ts    |  11 +-
  packages/workshop-backend/src/ai-gateway.ts   |   3 +-
@@ -46,7 +49,7 @@ Blueprint can add a gateway route.
  .../src/features/ai-models/modelsDev.ts       |   2 +
  packages/workshop-shared/src/api.ts           |  54 ++++-
  plans/ai-gateway-custom-routes.md             |  44 ++++
- 24 files changed, 813 insertions(+), 20 deletions(-)
+ 27 files changed, 828 insertions(+), 28 deletions(-)
  create mode 100644 DOWNSTREAM.md
  create mode 100644 docs/gadgets-implementation-review.md
  create mode 100644 packages/workshop-backend/__tests__/ai-gateway-custom-routes.test.ts
@@ -357,6 +360,72 @@ index 3d5477ca3..a87e15bfc 100644
  A deployment can start with Models tab settings already in place: `ADMIN_CONFIG_SEED` is a JSON
  object of the admin config's model fields (`modelModes`, `addedProviders`, `providerOrder`,
  `addedModels`, `modelOrder`, `modelSettings`, `defaultReasoning`, `userModelsEnabled` and
+diff --git a/packages/workshop-backend/__tests__/admin-settings-audit.test.ts b/packages/workshop-backend/__tests__/admin-settings-audit.test.ts
+index 966e0de12..986cc3602 100644
+--- a/packages/workshop-backend/__tests__/admin-settings-audit.test.ts
++++ b/packages/workshop-backend/__tests__/admin-settings-audit.test.ts
+@@ -178,7 +178,8 @@ describe("AdminSettings records each admin's change before making it", () => {
+       setting: "modelOrder", key: "anthropic", after: JSON.stringify(anthropic.toReversed()),
+     }]);
+ 
+-    const providers = ["anthropic", "cloudflare-auto-router", "cloudflare", "openai", "google"];
++    const providers =
++        ["anthropic", "cloudflare-auto-router", "cloudflare", "openai", "google", "ai-gateway-custom"];
+     await inDo(admin => admin.setGatewayProviderOrder(providers, ACTOR));
+     expect(records()[1]!.changes).toStrictEqual(
+         [{ setting: "providerOrder", before: "[]", after: JSON.stringify(providers) }]);
+diff --git a/packages/workshop-backend/__tests__/admin-settings-models.test.ts b/packages/workshop-backend/__tests__/admin-settings-models.test.ts
+index e2c010334..3d58cc9d4 100644
+--- a/packages/workshop-backend/__tests__/admin-settings-models.test.ts
++++ b/packages/workshop-backend/__tests__/admin-settings-models.test.ts
+@@ -873,16 +873,17 @@ describe("AdminSettings gateway providers", () => {
+   const OPENAI_OFF = { provider: "openai" };
+   const OPENAI_ON = { ...OPENAI_OFF, enabledBy: "admin" };
+   const GOOGLE_OFF = { provider: "google" };
++  const CUSTOM_OFF = { provider: "ai-gateway-custom" };
+   const AUTO_OFF = { provider: "cloudflare-auto-router" };
+ 
+   it("turns a provider on and off, storing and mirroring each change", async () => {
+     const { inDo, put, mirror } = adminSettings();
+     expect(await providers(inDo)).toStrictEqual(
+-        { stored: [], view: [AUTO_OFF, ...FLOOR, OPENAI_OFF, GOOGLE_OFF] });
++        { stored: [], view: [AUTO_OFF, ...FLOOR, OPENAI_OFF, GOOGLE_OFF, CUSTOM_OFF] });
+ 
+     await inDo(admin => admin.setGatewayProviderEnabled("openai", true, ACTOR));
+     expect(await providers(inDo)).toStrictEqual(
+-        { stored: ["openai"], view: [AUTO_OFF, ...FLOOR, OPENAI_ON, GOOGLE_OFF] });
++        { stored: ["openai"], view: [AUTO_OFF, ...FLOOR, OPENAI_ON, GOOGLE_OFF, CUSTOM_OFF] });
+     expect(put).toHaveBeenCalledTimes(1);
+     expect(put.mock.calls[0]![0]).toBe(".adminConfig");
+     expect(JSON.parse(mirror.current!).addedProviders).toStrictEqual(["openai"]);
+@@ -900,7 +901,7 @@ describe("AdminSettings gateway providers", () => {
+ 
+     await inDo(admin => admin.setGatewayProviderEnabled("openai", false, ACTOR));
+     expect(await providers(inDo)).toStrictEqual(
+-        { stored: [], view: [AUTO_OFF, ...FLOOR, OPENAI_OFF, GOOGLE_OFF] });
++        { stored: [], view: [AUTO_OFF, ...FLOOR, OPENAI_OFF, GOOGLE_OFF, CUSTOM_OFF] });
+     expect(JSON.parse(mirror.current!).addedProviders).toStrictEqual([]);
+     const off = (await inDo(admin => admin.getSettings("admin"))).gatewayModels!;
+     expect(off.providers).toEqual(["cloudflare", "anthropic"]);
+@@ -992,6 +993,7 @@ describe("AdminSettings gateway providers", () => {
+       expect(gatewayModels!.providerSettings).toStrictEqual([
+         AUTO_OFF, ...FLOOR, OPENAI_OFF,
+         { provider: "google", enabledBy: "admin" },
++        { provider: "ai-gateway-custom" },
+       ]);
+       expect(gatewayModels!.models.map(model => model.id)).toContain("gemini-3.6-flash");
+       await inDo(admin => admin.setGatewayModelMode("claude-fable-5-2", "hidden", ACTOR));
+@@ -1013,7 +1015,9 @@ const listed = (inDo: ReturnType<typeof adminSettings>["inDo"]) => inDo(async ad
+ 
+ describe("AdminSettings gateway order", () => {
+   // The providers AI Gateway serves, in catalog order.
+-  const SERVED = ["cloudflare-auto-router", "cloudflare", "anthropic", "openai", "google"] as const;
++  const SERVED = [
++    "cloudflare-auto-router", "cloudflare", "anthropic", "openai", "google", "ai-gateway-custom",
++  ] as const;
+ 
+   it("lists a provider's models, added ones among them, in the order set", async () => {
+     const { inDo, order } = adminSettings();
 diff --git a/packages/workshop-backend/__tests__/ai-gateway-custom-routes.test.ts b/packages/workshop-backend/__tests__/ai-gateway-custom-routes.test.ts
 new file mode 100644
 index 000000000..119ed06fc
@@ -564,6 +633,43 @@ index 000000000..119ed06fc
 +        .not.toThrow();
 +  });
 +});
+diff --git a/packages/workshop-backend/__tests__/ai-gateway.test.ts b/packages/workshop-backend/__tests__/ai-gateway.test.ts
+index a7c52a6f8..b8765d2c1 100644
+--- a/packages/workshop-backend/__tests__/ai-gateway.test.ts
++++ b/packages/workshop-backend/__tests__/ai-gateway.test.ts
+@@ -304,7 +304,7 @@ describe("GatewayModels", () => {
+       ...Object.keys(SUGGESTED_MODELS.cloudflare),
+     ]);
+     expect(models.providerSettings.map(({ provider }) => provider)).toEqual(
+-        ["openai", "anthropic", "cloudflare-auto-router", "cloudflare", "google"]);
++        ["openai", "anthropic", "cloudflare-auto-router", "cloudflare", "google", "ai-gateway-custom"]);
+     expect(models.addableProviders).toEqual(["openai", "anthropic", "cloudflare"]);
+   });
+ 
+@@ -641,7 +641,8 @@ describe("GatewayModels", () => {
+   });
+ 
+   describe("providers", () => {
+-    const CATALOG_ORDER = ["cloudflare-auto-router", "cloudflare", "anthropic", "openai", "google"];
++    const CATALOG_ORDER =
++        ["cloudflare-auto-router", "cloudflare", "anthropic", "openai", "google", "ai-gateway-custom"];
+     const GEMINI = "gemini-4-neon";
+     it("enables the environment's, and the ones an admin added that the gateway serves", () => {
+       expect([...gatewayModels({}, "anthropic").providers]).toEqual(["anthropic"]);
+@@ -689,11 +690,12 @@ describe("GatewayModels", () => {
+             { provider: "anthropic", enabledBy: "environment" },
+             { provider: "openai" },
+             { provider: "google", enabledBy: "admin" },
++            { provider: "ai-gateway-custom" },
+           ]);
+       // The environment's listing comes first, so a provider it lists can't be turned off.
+       expect(gatewayModels({ addedProviders: ["anthropic", "cloudflare"] }, "anthropic")
+           .providerSettings.map(({ enabledBy }) => enabledBy))
+-          .toEqual([undefined, "admin", "environment", undefined, undefined]);
++          .toEqual([undefined, "admin", "environment", undefined, undefined, undefined]);
+     });
+ 
+     it("builds with google enabled by an admin on a deployment that has no token", async () => {
 diff --git a/packages/workshop-backend/src/admin-config.ts b/packages/workshop-backend/src/admin-config.ts
 index c178f13d9..59e8b8a2f 100644
 --- a/packages/workshop-backend/src/admin-config.ts
