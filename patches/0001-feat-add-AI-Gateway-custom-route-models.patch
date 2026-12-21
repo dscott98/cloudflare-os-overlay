@@ -1,4 +1,4 @@
-From ea9df2e0233cfe350de4266437c68a93f45104db Mon Sep 17 00:00:00 2001
+From 072ed19f351dffbc60ee8dc9706f280fdd2fb9b7 Mon Sep 17 00:00:00 2001
 From: Overlay Maintainer <overlay@local>
 Date: Fri, 18 Dec 2026 03:23:11 +0000
 Subject: [PATCH] feat: add AI Gateway custom route models
@@ -937,10 +937,10 @@ index 1ec70c805..db642fdf7 100644
        config.provider satisfies never;
        throw new Error(`Unknown provider "${config.provider}".`);
 diff --git a/packages/workshop-backend/src/server.ts b/packages/workshop-backend/src/server.ts
-index 8d6286d2e..46c4eb459 100644
+index e8171ee80..56c61712e 100644
 --- a/packages/workshop-backend/src/server.ts
 +++ b/packages/workshop-backend/src/server.ts
-@@ -338,7 +338,8 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
+@@ -339,7 +339,8 @@ class AuthenticatedApiImpl extends RpcTarget implements AuthenticatedApi {
      if (models) {
        return {
          enabled: true,
@@ -951,10 +951,10 @@ index 8d6286d2e..46c4eb459 100644
          userModelsEnabled: models.userModels,
        };
 diff --git a/packages/workshop-backend/src/user.ts b/packages/workshop-backend/src/user.ts
-index 8b566e902..d35dfde87 100644
+index 3d38facab..c54dac4c1 100644
 --- a/packages/workshop-backend/src/user.ts
 +++ b/packages/workshop-backend/src/user.ts
-@@ -1778,6 +1778,9 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
+@@ -1779,6 +1779,9 @@ export class UserDurableObject extends DurableObject<Cloudflare.Env> {
      if (config.provider === "cloudflare-auto-router") {
        throw new Error("The Auto Router model runs only through an AI Gateway.");
      }
@@ -1315,10 +1315,10 @@ index a9a2248e5..d01c99c5e 100644
  
  // The longest ID or name the server accepts for an added model.
 diff --git a/packages/workshop-shared/src/api.ts b/packages/workshop-shared/src/api.ts
-index b795c5f2a..e28ae9c85 100644
+index b38ab1b98..c724065b5 100644
 --- a/packages/workshop-shared/src/api.ts
 +++ b/packages/workshop-shared/src/api.ts
-@@ -5058,7 +5058,45 @@ export type CloudflareAccountOption = {
+@@ -5092,7 +5092,45 @@ export type CloudflareAccountOption = {
   * model behind each request (see AUTO_ROUTER_MODEL_ID); it exists only inside a gateway.
   */
  export type AiModelProvider =
@@ -1365,7 +1365,7 @@ index b795c5f2a..e28ae9c85 100644
  
  /** The model ID of AI Gateway's Auto Router, the one model of "cloudflare-auto-router". */
  export const AUTO_ROUTER_MODEL_ID = "cloudflare/auto";
-@@ -5222,6 +5260,9 @@ export type GatewayModel = {
+@@ -5256,6 +5294,9 @@ export type GatewayModel = {
     * own ID, where each stated fact comes ahead of what `behavesLike` lends.
     */
    capabilities?: GatewayModelCapabilities;
@@ -1375,7 +1375,7 @@ index b795c5f2a..e28ae9c85 100644
  };
  
  /** A model a deployment provides through AI Gateway, as its admin sees it. */
-@@ -5382,6 +5423,12 @@ export type AiModelConfig = {
+@@ -5416,6 +5457,12 @@ export type AiModelConfig = {
     */
    capabilities?: GatewayModelCapabilities;
  
@@ -1388,7 +1388,7 @@ index b795c5f2a..e28ae9c85 100644
    /** The pool the Auto Router model picks from; absent, the gateway's default pool applies. */
    autoRouterPool?: AutoRouterPool;
  };
-@@ -5401,7 +5448,7 @@ export type AutoRouterPool = { models: string[] } | { providers: AiModelProvider
+@@ -5435,7 +5482,7 @@ export type AutoRouterPool = { models: string[] } | { providers: AiModelProvider
   */
  export type RedactedAiModelConfig = Omit<AiModelConfig,
      "apiToken" | "extraHeaders" | "reasoning" | "compactionInputBudget" | "behavesLike" |
@@ -1397,7 +1397,7 @@ index b795c5f2a..e28ae9c85 100644
    /**
     * `AiModelConfig.apiToken`, or null if withheld.
     *
-@@ -5556,6 +5603,9 @@ const SUGGESTED_MODEL_CATALOG = {
+@@ -5590,6 +5637,9 @@ const SUGGESTED_MODEL_CATALOG = {
    },
    "ollama": {
    },

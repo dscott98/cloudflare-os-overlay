@@ -11,7 +11,7 @@ import {
 } from './apply-pin-docs.mjs';
 
 const PREV_SHA = 'b09c64cb66c13eb106f5f825e8c5f71636f09eb8';
-const NEW_SHA = '19ad1723e28ceb97b126f1e3370a1559652b2899';
+const NEW_SHA = 'f224c8cbc1f9f45c9d3e4b6d7b46c99bf144b6d4';
 
 const RELEASES = [
   '# Overlay releases',
@@ -56,7 +56,7 @@ test('nextCandidateVersion increments the newest candidate number', () => {
 
 test('updateReadmeForPin rewrites short and full SHAs and the candidate version', () => {
   const out = updateReadmeForPin(README, {prevSha: PREV_SHA, newSha: NEW_SHA, newCandidateVersion: '0.1.0-candidate.10'});
-  assert.ok(out.includes('upstream-19ad172-orange'), 'badge short SHA updated');
+  assert.ok(out.includes('upstream-f224c8c-orange'), 'badge short SHA updated');
   assert.ok(!out.includes('b09c64c'), 'no stale short or full SHA remains');
   assert.ok(out.includes(NEW_SHA), 'full SHA updated');
   assert.ok(out.includes('`0.1.0-candidate.10` in'), 'candidate version updated');

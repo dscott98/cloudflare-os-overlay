@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/dscott98/cloudflare-os-overlay/actions/workflows/ci.yml/badge.svg)](https://github.com/dscott98/cloudflare-os-overlay/actions)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-[![Upstream Pin](https://img.shields.io/badge/upstream-19ad172-orange)](https://github.com/cloudflare/cloudflare-os/tree/19ad1723e28ceb97b126f1e3370a1559652b2899)
+[![Upstream Pin](https://img.shields.io/badge/upstream-f224c8c-orange)](https://github.com/cloudflare/cloudflare-os/tree/f224c8cbc1f9f45c9d3e4b6d7b46c99bf144b6d4)
 
 A verifiable, reproducible overlay for [Cloudflare OS](https://github.com/cloudflare/cloudflare-os) that lets a deployment offer models from **any number of AI Gateway custom providers** without maintaining a long-lived fork or handing credentials to users.
 
@@ -17,7 +17,7 @@ A verifiable, reproducible overlay for [Cloudflare OS](https://github.com/cloudf
 
 ## Current release candidate
 
-- **Upstream commit**: [`19ad1723e28ceb97b126f1e3370a1559652b2899`](UPSTREAM.json)
+- **Upstream commit**: [`f224c8cbc1f9f45c9d3e4b6d7b46c99bf144b6d4`](UPSTREAM.json)
 - **Local delta**: Consolidated patch in [`patches/`](patches/)
 - **Integrity manifest**: [`PATCHES.sha256`](PATCHES.sha256)
 - **Status**: Candidate (`0.1.0-candidate.10` in [RELEASES.md](RELEASES.md))
@@ -67,7 +67,7 @@ overlay_dir=$(pwd)
 # 2. Clone the pinned upstream source into a candidate directory
 git clone https://github.com/cloudflare/cloudflare-os.git ../cloudflare-os-candidate
 cd ../cloudflare-os-candidate
-git checkout 19ad1723e28ceb97b126f1e3370a1559652b2899
+git checkout f224c8cbc1f9f45c9d3e4b6d7b46c99bf144b6d4
 
 # 3. Verify patch checksums and apply the patch series
 ( cd "$overlay_dir" && ( command -v sha256sum >/dev/null && sha256sum -c PATCHES.sha256 || shasum -a 256 -c PATCHES.sha256 ) )
